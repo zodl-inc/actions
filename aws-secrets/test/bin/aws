@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Fake AWS CLI for the tests (JSON output, as with --output json). Answers
+# from files under $FAKE_DIR ("/" in an id written as "%"):
+#   sm/<id>          SecretString of the secret <id>, byte for byte
+#   sm/<id>.bin      a binary secret (no SecretString)
+#   sm/<id>.raw      this exact answer instead of a normal one
+#   sm/<id>.err      error code to answer (NETWORK = no answer); the
+#                    message holds $FAKE_ERR_TEXT, if set
+#   ssm/<name>, ssm/<name>.err, ssm/<name>.raw     the same for SSM parameters
+#   ssmpath/<path>.err, ssmpath/<path>.raw          for get-parameters-by-path
+#   sts.err, sts.raw
+# A secret without a file answers AccessDeniedException (the roles are
+# granted only what exists); a parameter without a file ParameterNotFound.
+set -euo pipefail
+esc() { printf '%s' "$1" | tr / %; }
+echo "$*" >> "$FAKE_DIR/calls"
+echo "${LC_ALL-unset}" > "$FAKE_DIR/aws-locale"
+svc=$1 op=$2; shift 2
+id="" name="" path=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --secret-id) id=$2; shift ;;
+    --name) name=$2; shift ;;
+    --path) path=$2; shift ;;
+  esac
+  shift
+done
+fail() {  # code operation
+  if [ "$1" = NETWORK ]; then
+    echo "Could not connect to the endpoint URL: \"https://example.invalid/\" ${FAKE_ERR_TEXT:-}" >&2; exit 255
+  fi
+  echo "An error occurred ($1) when calling the $2 operation: fake ${FAKE_ERR_TEXT:-}" >&2; exit 254
+}
+case "$svc $op" in
+  "sts assume-role-with-web-identity")
+    [ -f "$FAKE_DIR/sts.err" ] && fail "$(cat "$FAKE_DIR/sts.err")" AssumeRoleWithWebIdentity
+    if [ -f "$FAKE_DIR/sts.raw" ]; then cat "$FAKE_DIR/sts.raw"; exit 0; fi
+    echo '{"Credentials":{"AccessKeyId":"AKFAKE","SecretAccessKey":"fake-secret-key","SessionToken":"fake-session"}}' ;;
+  "secretsmanager get-secret-value")
+    f="$FAKE_DIR/sm/$(esc "$id")"
+    if [ -f "$f.err" ]; then fail "$(cat "$f.err")" GetSecretValue
+    elif [ -f "$f.raw" ]; then cat "$f.raw"
+    elif [ -f "$f.bin" ]; then jq -n --arg n "$id" '{Name: $n, SecretBinary: "AAEC"}'
+    elif [ -f "$f" ]; then jq -n --arg n "$id" --rawfile v "$f" '{Name: $n, SecretString: $v}'
+    else fail AccessDeniedException GetSecretValue; fi ;;
+  "ssm get-parameter")
+    f="$FAKE_DIR/ssm/$(esc "$name")"
+    if [ -f "$f.err" ]; then fail "$(cat "$f.err")" GetParameter
+    elif [ -f "$f.raw" ]; then cat "$f.raw"
+    elif [ -f "$f" ]; then jq -n --arg n "$name" --rawfile v "$f" '{Parameter: {Name: $n, Value: $v}}'
+    else fail ParameterNotFound GetParameter; fi ;;
+  "ssm get-parameters-by-path")
+    f="$FAKE_DIR/ssmpath/$(esc "$path")"
+    [ -f "$f.err" ] && fail "$(cat "$f.err")" GetParametersByPath
+    if [ -f "$f.raw" ]; then cat "$f.raw"; exit 0; fi
+    prefix=$(esc "$path")
+    out='[]'
+    for p in "$FAKE_DIR"/ssm/"$prefix"*; do
+      [ -f "$p" ] || continue
+      base=${p##*/}; rest=${base#"$prefix"}
+      case "$rest" in *%*|*.err|*.raw) continue ;; esac
+      out=$(jq --arg n "$(printf '%s' "$base" | tr % /)" --rawfile v "$p" '. + [{Name: $n, Value: $v}]' <<<"$out")
+    done
+    jq -n --argjson p "$out" '{Parameters: $p}' ;;
+  *) echo "fake aws: unexpected call $svc $op" >&2; exit 2 ;;
+esac

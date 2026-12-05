@@ -1,0 +1,24 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  aws-secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - name: shellcheck
+        run: shellcheck -S warning aws-secrets/aws-secrets.sh aws-secrets/test/run.sh aws-secrets/test/bin/aws aws-secrets/test/bin/curl
+      - name: Tests (runner bash, fake AWS CLI, no credentials)
+        run: aws-secrets/test/run.sh
+      # macOS runners may run bash 3.2: the same tests under it (official bash image, pinned by digest).
+      - name: Tests under bash 3.2
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -w /w \
+            bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+            sh -c 'apk add -q --no-cache jq openssl && bash aws-secrets/test/run.sh'

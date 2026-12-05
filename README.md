@@ -69,10 +69,63 @@ protects them):
 |---|---|
 | `secrets` | One per line: `NAME`, or `ENV_NAME=NAME`. Looked up in the environment, then the repo, then the org. |
 | `vars` | Same syntax, for variables. |
+| `optional` | Names from `secrets` or `vars` (the exported name) that may be absent, one per line. |
+| `exact-values` | `true`: keep trailing newlines (byte for byte). Default `false`. |
 | `environment` | The job's environment, for environment secrets. |
 | `aws-region` | Default `us-east-1`. |
 
 The step fails if a name is not found or not readable, listing which.
+
+### Optional values
+
+A name listed in `optional` (and in `secrets` or `vars`) may be absent. It is
+looked up only where the role reads values as a whole:
+
+- an optional **secret** in the job's own container: the environment's
+  (`/github/<repo>/env/<env>`) when `environment` is set, else the repo's
+  (`/github/<repo>/actions`). Per-secret and org secrets cannot be optional;
+- an optional **variable** in the repo's and the environment's variables
+  (the environment's wins). Org variables cannot be optional.
+
+It is absent only when that place was read and has no value for it (no key,
+`null` or `""`), or the container does not exist (never set). It is then
+exported as an empty variable and the step prints a notice naming it.
+Anything else fails the step, naming the place and the AWS error code:
+
+- AccessDenied (for example a container the role cannot read),
+- throttling that persists after the AWS CLI retries, a network error, any
+  other AWS error,
+- an answer that is not the expected JSON, a container that is not exactly
+  one JSON object, a value that is not a string, a binary secret.
+
+```yaml
+      - uses: zodl-inc/actions/aws-secrets@v1
+        with:
+          environment: release
+          secrets: |
+            API_KEY
+            NEW_KEY
+          optional: NEW_KEY        # empty until it is set
+```
+
+Required names are looked up in the environment, then the repo, then the
+org. A place the role is not granted answers AccessDenied and is skipped
+(the roles are granted only the places that exist); any other failure at a
+place stops the lookup, so a lower place never replaces a higher one that
+could not be read. A required name found nowhere fails the step.
+
+Names must be letters, digits and `_`, not starting with a digit. Trailing
+newlines are removed from every value, as before (so a value of newlines
+only counts as empty); with `exact-values: true` every byte is kept.
+Multi-line values are fine; a value holding a NUL byte fails the step. Every
+line of a secret is masked before anything else is written; no value is ever
+printed.
+
+An optional secret's container must exist (github-config creates it with
+the environment or repo): a container that was never created answers
+AccessDenied, which fails. A container whose value is exactly empty counts
+as holding no values (the notice says so); anything else in it must be
+exactly one JSON object, so whitespace or newlines only fail.
 
 ### Migrating a workflow
 
