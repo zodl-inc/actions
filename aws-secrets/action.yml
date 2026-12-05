@@ -15,6 +15,22 @@ inputs:
   vars:
     description: Variables to export, one per line, same syntax. Looked up in the environment, then the repo, then the org.
     default: ""
+  optional:
+    description: >
+      Names from `secrets` or `vars` (the exported name) that may be absent,
+      one per line. An optional secret is read only from the job's own
+      container (the environment's when `environment` is set, else the
+      repo's), an optional variable only from the repo's and the
+      environment's variables. It is absent, and exported empty with a
+      notice, only when that place was read and has no value for it. Any
+      other outcome (AccessDenied, any other AWS error, a malformed answer
+      or value) fails the step. Every other name is required.
+    default: ""
+  exact-values:
+    description: >
+      `true`: export every value byte for byte, trailing newlines included.
+      Default `false`: trailing newlines are removed, as before.
+    default: "false"
   environment:
     description: >
       GitHub environment of the job: pass the same name as the job's
@@ -33,6 +49,8 @@ runs:
       env:
         INPUT_SECRETS: ${{ inputs.secrets }}
         INPUT_VARS: ${{ inputs.vars }}
+        INPUT_OPTIONAL: ${{ inputs.optional }}
+        INPUT_EXACT_VALUES: ${{ inputs.exact-values }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
         AWS_REGION: ${{ inputs.aws-region }}
       run: '"$GITHUB_ACTION_PATH/aws-secrets.sh"'
